@@ -27,6 +27,7 @@ describe('Next.js SSR boundary adapter', () => {
       paused: false,
       syncing: false,
       pendingCount: 0,
+      deadLetterCount: 0,
       mutations: [],
       lastSyncAt: null,
       lastError: null,

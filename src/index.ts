@@ -1,6 +1,8 @@
 export {
   IndexedDbOutboxStorage,
   MemoryOutboxStorage,
+  type DeadLetterMutation,
+  type DeadLetterReason,
   type IndexedDbOutboxStorageOptions,
   type IndexedDbSsrFallback,
   type MutationOperation,
@@ -45,6 +47,7 @@ export {
   type CoalesceOptions,
   type EnqueueInput,
   type FlushResult,
+  type FlushSummary,
   type OfflineSyncQueue,
   type OfflineSyncQueueOptions,
   type QueueEvent,

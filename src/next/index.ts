@@ -6,7 +6,7 @@ import {
   type OfflineSyncQueueOptions,
   type QueueStateSnapshot,
 } from '../core/queue.js';
-import type { OutboxMutation } from '../core/storage.js';
+import type { DeadLetterMutation, OutboxMutation } from '../core/storage.js';
 
 export interface ClientSyncBoundaryOptions<
   TPayload = unknown,
@@ -31,6 +31,10 @@ export interface ClientSyncBoundary<TPayload = unknown, TData = unknown> {
     flush?: boolean;
   }): Promise<FlushResult<TPayload, TData> | null>;
   setOnline(online: boolean): void;
+  getDeadLetters(): Promise<DeadLetterMutation<TPayload>[]>;
+  retryDeadLetter(id: string): Promise<OutboxMutation<TPayload> | undefined>;
+  discardDeadLetter(id: string): Promise<boolean>;
+  clearDeadLetters(): Promise<void>;
   clear(): Promise<void>;
   destroy(): void;
 }
@@ -42,6 +46,7 @@ function createServerOfflineSnapshot<TPayload>(): QueueStateSnapshot<TPayload> {
     paused: false,
     syncing: false,
     pendingCount: 0,
+    deadLetterCount: 0,
     mutations: [],
     lastSyncAt: null,
     lastError: null,
@@ -143,8 +148,16 @@ export function createClientSyncBoundary<
         processed: 0,
         succeeded: 0,
         failed: 0,
+        deadLettered: 0,
         remaining: 0,
         resolutions: [],
+        summary: {
+          flushed: 0,
+          failed: 0,
+          deadLettered: 0,
+          conflictsResolved: 0,
+          durationMs: 0,
+        },
       };
     }
     return queue.flush();
@@ -166,6 +179,40 @@ export function createClientSyncBoundary<
 
   function setOnline(online: boolean): void {
     ensureClientQueue()?.setOnline(online);
+  }
+
+  async function getDeadLetters(): Promise<DeadLetterMutation<TPayload>[]> {
+    const queue = ensureClientQueue();
+    if (!queue) {
+      return [];
+    }
+    return queue.getDeadLetters();
+  }
+
+  async function retryDeadLetter(
+    id: string,
+  ): Promise<OutboxMutation<TPayload> | undefined> {
+    const queue = ensureClientQueue();
+    if (!queue) {
+      return undefined;
+    }
+    return queue.retryDeadLetter(id);
+  }
+
+  async function discardDeadLetter(id: string): Promise<boolean> {
+    const queue = ensureClientQueue();
+    if (!queue) {
+      return false;
+    }
+    return queue.discardDeadLetter(id);
+  }
+
+  async function clearDeadLetters(): Promise<void> {
+    const queue = ensureClientQueue();
+    if (!queue) {
+      return;
+    }
+    await queue.clearDeadLetters();
   }
 
   async function clear(): Promise<void> {
@@ -198,6 +245,10 @@ export function createClientSyncBoundary<
     pause,
     resume,
     setOnline,
+    getDeadLetters,
+    retryDeadLetter,
+    discardDeadLetter,
+    clearDeadLetters,
     clear,
     destroy,
   };

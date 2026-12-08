@@ -5,6 +5,8 @@ import {
 } from './conflicts.js';
 import {
   MemoryOutboxStorage,
+  type DeadLetterMutation,
+  type DeadLetterReason,
   type MutationOperation,
   type OutboxMutation,
   type OutboxStorage,
@@ -34,9 +36,18 @@ export interface QueueStateSnapshot<TPayload = unknown> {
   paused: boolean;
   syncing: boolean;
   pendingCount: number;
+  deadLetterCount: number;
   mutations: OutboxMutation<TPayload>[];
   lastSyncAt: number | null;
   lastError: string | null;
+}
+
+export interface FlushSummary {
+  flushed: number;
+  failed: number;
+  deadLettered: number;
+  conflictsResolved: number;
+  durationMs: number;
 }
 
 export type QueueEvent<TPayload = unknown, TData = unknown> =
@@ -66,11 +77,17 @@ export type QueueEvent<TPayload = unknown, TData = unknown> =
       error: string;
     }
   | {
+      type: 'dead-letter';
+      deadLetter: DeadLetterMutation<TPayload>;
+    }
+  | {
       type: 'sync-completed';
       processed: number;
       succeeded: number;
       failed: number;
+      deadLettered: number;
       remaining: number;
+      summary: FlushSummary;
     }
   | { type: 'online-changed'; online: boolean }
   | { type: 'paused-changed'; paused: boolean }
@@ -105,11 +122,13 @@ export interface FlushResult<TPayload = unknown, TData = unknown> {
   processed: number;
   succeeded: number;
   failed: number;
+  deadLettered: number;
   remaining: number;
   resolutions: Array<{
     mutation: OutboxMutation<TPayload>;
     resolution: ConflictResolution<TData>;
   }>;
+  summary: FlushSummary;
 }
 
 export interface OfflineSyncQueueOptions<TPayload = unknown, TData = unknown> {
@@ -143,6 +162,10 @@ export interface OfflineSyncQueue<TPayload = unknown, TData = unknown> {
   getSnapshot(): QueueStateSnapshot<TPayload>;
   subscribe(listener: (state: QueueStateSnapshot<TPayload>) => void): () => void;
   onEvent(listener: (event: QueueEvent<TPayload, TData>) => void): () => void;
+  getDeadLetters(): Promise<DeadLetterMutation<TPayload>[]>;
+  retryDeadLetter(id: string): Promise<OutboxMutation<TPayload> | undefined>;
+  discardDeadLetter(id: string): Promise<boolean>;
+  clearDeadLetters(): Promise<void>;
   clear(): Promise<void>;
   start(): void;
   destroy(): void;
@@ -206,6 +229,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
   options: OfflineSyncQueueOptions<TPayload, TData>,
 ): OfflineSyncQueue<TPayload, TData> {
   const storage = options.storage ?? new MemoryOutboxStorage<TPayload>();
+  const fallbackDlqStorage = new MemoryOutboxStorage<TPayload>();
   const transport = options.transport;
   const conflictResolver =
     options.conflictResolver ??
@@ -253,6 +277,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
   let lastSyncAt: number | null = null;
   let lastError: string | null = null;
   let cachedMutations: OutboxMutation<TPayload>[] = [];
+  let cachedDeadLetters: DeadLetterMutation<TPayload>[] = [];
   let activeFlushPromise: Promise<FlushResult<TPayload, TData>> | null = null;
   let inFlightMutationId: string | null = null;
   let listenersAttached = false;
@@ -282,6 +307,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
     paused,
     syncing,
     pendingCount: 0,
+    deadLetterCount: 0,
     mutations: [],
     lastSyncAt,
     lastError,
@@ -300,6 +326,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
       paused,
       syncing,
       pendingCount: cachedMutations.length,
+      deadLetterCount: cachedDeadLetters.length,
       mutations: [...cachedMutations],
       lastSyncAt,
       lastError,
@@ -311,10 +338,65 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
     return currentSnapshot;
   }
 
+  async function readDeadLettersFromStorage(): Promise<
+    DeadLetterMutation<TPayload>[]
+  > {
+    if (storage.getDeadLetters) {
+      return storage.getDeadLetters();
+    }
+    return fallbackDlqStorage.getDeadLetters();
+  }
+
+  async function writeDeadLetterToStorage(
+    entry: DeadLetterMutation<TPayload>,
+  ): Promise<void> {
+    if (storage.putDeadLetter) {
+      await storage.putDeadLetter(entry);
+      return;
+    }
+    await fallbackDlqStorage.putDeadLetter(entry);
+  }
+
+  async function retryDeadLetterInStorage(
+    id: string,
+    timestamp: number,
+  ): Promise<OutboxMutation<TPayload> | undefined> {
+    if (storage.retryDeadLetter) {
+      return storage.retryDeadLetter(id, timestamp);
+    }
+    const restored = await fallbackDlqStorage.retryDeadLetter(id, timestamp);
+    if (!restored) {
+      return undefined;
+    }
+    await fallbackDlqStorage.delete(restored.id);
+    await storage.put(restored);
+    return restored;
+  }
+
+  async function discardDeadLetterInStorage(id: string): Promise<boolean> {
+    if (storage.discardDeadLetter) {
+      return storage.discardDeadLetter(id);
+    }
+    return fallbackDlqStorage.discardDeadLetter(id);
+  }
+
+  async function clearDeadLettersInStorage(): Promise<void> {
+    if (storage.clearDeadLetters) {
+      await storage.clearDeadLetters();
+      return;
+    }
+    await fallbackDlqStorage.clearDeadLetters();
+  }
+
   async function refreshMutationsFromStorage(): Promise<
     OutboxMutation<TPayload>[]
   > {
-    cachedMutations = await storage.list();
+    const [mutations, deadLetters] = await Promise.all([
+      storage.list(),
+      readDeadLettersFromStorage(),
+    ]);
+    cachedMutations = mutations;
+    cachedDeadLetters = deadLetters;
     return cachedMutations;
   }
 
@@ -436,6 +518,43 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
     return mutation;
   }
 
+  async function moveToDeadLetter(
+    mutation: OutboxMutation<TPayload>,
+    attempts: number,
+    error: string,
+    reason: DeadLetterReason,
+  ): Promise<DeadLetterMutation<TPayload>> {
+    const failedAt = now();
+    const failedMutation: OutboxMutation<TPayload> = {
+      ...mutation,
+      attempts,
+      lastError: error,
+      updatedAt: failedAt,
+    };
+    const deadLetter: DeadLetterMutation<TPayload> = {
+      id: failedMutation.id,
+      mutation: failedMutation,
+      failedAt,
+      attempts,
+      lastError: error,
+      reason,
+    };
+    await storage.delete(mutation.id);
+    await writeDeadLetterToStorage(deadLetter);
+    await refreshMutationsFromStorage();
+    lastError = error;
+    emitEvent({
+      type: 'mutation-failed',
+      mutation: failedMutation,
+      error,
+    });
+    emitEvent({
+      type: 'dead-letter',
+      deadLetter,
+    });
+    return deadLetter;
+  }
+
   async function processSingleMutation(
     initialMutation: OutboxMutation<TPayload>,
     resolutions: Array<{
@@ -507,13 +626,12 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
               return 'succeeded';
             }
             if (replayResult.status === 'fatal') {
-              await storage.delete(replayedMutation.id);
-              lastError = replayResult.error;
-              emitEvent({
-                type: 'mutation-failed',
-                mutation: replayedMutation,
-                error: replayResult.error,
-              });
+              await moveToDeadLetter(
+                replayedMutation,
+                attemptNumber,
+                replayResult.error,
+                'fatal',
+              );
               return 'failed';
             }
             // Fall through to retry/failure if replay requested retry
@@ -535,13 +653,12 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
         }
 
         if (result.status === 'fatal') {
-          await storage.delete(mutation.id);
-          lastError = result.error;
-          emitEvent({
-            type: 'mutation-failed',
+          await moveToDeadLetter(
             mutation,
-            error: result.error,
-          });
+            attemptNumber,
+            result.error,
+            'fatal',
+          );
           return 'failed';
         }
 
@@ -549,17 +666,12 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
           result.status === 'retry' ? result.error : 'Conflict retry requested';
 
         if (attemptNumber >= backoffConfig.maxAttempts) {
-          await storage.delete(mutation.id);
-          lastError = errorMessage;
-          emitEvent({
-            type: 'mutation-failed',
-            mutation: {
-              ...mutation,
-              attempts: attemptNumber,
-              lastError: errorMessage,
-            },
-            error: errorMessage,
-          });
+          await moveToDeadLetter(
+            mutation,
+            attemptNumber,
+            errorMessage,
+            'max-attempts',
+          );
           return 'failed';
         }
 
@@ -603,38 +715,46 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
     }
   }
 
+  function createSkippedFlushResult(
+    reason: 'offline' | 'paused' | 'lock-unavailable',
+    remaining: number,
+  ): FlushResult<TPayload, TData> {
+    return {
+      skipped: true,
+      reason,
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+      deadLettered: 0,
+      remaining,
+      resolutions: [],
+      summary: {
+        flushed: 0,
+        failed: 0,
+        deadLettered: 0,
+        conflictsResolved: 0,
+        durationMs: 0,
+      },
+    };
+  }
+
   async function executeFlush(): Promise<FlushResult<TPayload, TData>> {
     if (!online) {
       const pending = await refreshMutationsFromStorage();
       publishSnapshot();
-      return {
-        skipped: true,
-        reason: 'offline',
-        processed: 0,
-        succeeded: 0,
-        failed: 0,
-        remaining: pending.length,
-        resolutions: [],
-      };
+      return createSkippedFlushResult('offline', pending.length);
     }
 
     if (paused) {
       const pending = await refreshMutationsFromStorage();
       publishSnapshot();
-      return {
-        skipped: true,
-        reason: 'paused',
-        processed: 0,
-        succeeded: 0,
-        failed: 0,
-        remaining: pending.length,
-        resolutions: [],
-      };
+      return createSkippedFlushResult('paused', pending.length);
     }
 
     const lockResult = await tabLock.withLock(
       lockName,
       async () => {
+        const flushStartedAt = now();
         const pending = await refreshMutationsFromStorage();
         syncing = true;
         emitEvent({ type: 'sync-started', pendingCount: pending.length });
@@ -643,6 +763,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
         let processed = 0;
         let succeeded = 0;
         let failed = 0;
+        let deadLettered = 0;
         const resolutions: Array<{
           mutation: OutboxMutation<TPayload>;
           resolution: ConflictResolution<TData>;
@@ -663,6 +784,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
               succeeded += 1;
             } else if (outcome === 'failed') {
               failed += 1;
+              deadLettered += 1;
             } else {
               break;
             }
@@ -676,12 +798,21 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
         }
 
         const remaining = cachedMutations.length;
+        const summary: FlushSummary = {
+          flushed: succeeded,
+          failed,
+          deadLettered,
+          conflictsResolved: resolutions.length,
+          durationMs: Math.max(0, now() - flushStartedAt),
+        };
         emitEvent({
           type: 'sync-completed',
           processed,
           succeeded,
           failed,
+          deadLettered,
           remaining,
+          summary,
         });
 
         return {
@@ -689,8 +820,10 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
           processed,
           succeeded,
           failed,
+          deadLettered,
           remaining,
           resolutions,
+          summary,
         } satisfies FlushResult<TPayload, TData>;
       },
       { ifAvailable: lockIfAvailable },
@@ -698,15 +831,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
 
     if (!lockResult.acquired) {
       const pending = await refreshMutationsFromStorage();
-      return {
-        skipped: true,
-        reason: 'lock-unavailable',
-        processed: 0,
-        succeeded: 0,
-        failed: 0,
-        remaining: pending.length,
-        resolutions: [],
-      };
+      return createSkippedFlushResult('lock-unavailable', pending.length);
     }
 
     return lockResult.value;
@@ -765,6 +890,7 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
       paused,
       syncing,
       pendingCount: cachedMutations.length,
+      deadLetterCount: cachedDeadLetters.length,
       mutations: [...cachedMutations],
       lastSyncAt,
       lastError,
@@ -791,6 +917,40 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
     return () => {
       eventListeners.delete(listener);
     };
+  }
+
+  async function getDeadLetters(): Promise<DeadLetterMutation<TPayload>[]> {
+    const entries = await readDeadLettersFromStorage();
+    cachedDeadLetters = entries;
+    return entries;
+  }
+
+  async function retryDeadLetter(
+    id: string,
+  ): Promise<OutboxMutation<TPayload> | undefined> {
+    const restored = await retryDeadLetterInStorage(id, now());
+    if (!restored) {
+      return undefined;
+    }
+    await refreshMutationsFromStorage();
+    publishSnapshot();
+    return restored;
+  }
+
+  async function discardDeadLetter(id: string): Promise<boolean> {
+    const removed = await discardDeadLetterInStorage(id);
+    if (!removed) {
+      return false;
+    }
+    await refreshMutationsFromStorage();
+    publishSnapshot();
+    return true;
+  }
+
+  async function clearDeadLetters(): Promise<void> {
+    await clearDeadLettersInStorage();
+    await refreshMutationsFromStorage();
+    publishSnapshot();
   }
 
   async function clear(): Promise<void> {
@@ -845,6 +1005,10 @@ export function createOfflineSyncQueue<TPayload = unknown, TData = unknown>(
     getSnapshot,
     subscribe,
     onEvent,
+    getDeadLetters,
+    retryDeadLetter,
+    discardDeadLetter,
+    clearDeadLetters,
     clear,
     start,
     destroy,

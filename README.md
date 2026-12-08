@@ -6,6 +6,8 @@ Zero-dependency offline-first mutation outbox, coalescing, exponential backoff w
 
 - **Zero runtime dependencies** (`dependencies: {}`, ESM + full `.d.ts` declarations, tree-shakeable `sideEffects: false`)
 - **Outbox Storage**: `MemoryOutboxStorage` and SSR-safe `IndexedDbOutboxStorage` (safe when `indexedDB` is undefined)
+- **Dead-Letter Queue (DLQ)**: Captures fatal or max-attempt-exhausted mutations (`DeadLetterMutation`) with `getDeadLetters()`, `retryDeadLetter(id)`, `discardDeadLetter(id)`, `clearDeadLetters()`, `deadLetterCount` snapshots, and `'dead-letter'` events
+- **Flush Telemetry**: Structured `FlushSummary` (`flushed`, `failed`, `deadLettered`, `conflictsResolved`, `durationMs`) on every `flush()` and `'sync-completed'` event
 - **Mutation Coalescing**: Automatically merges consecutive pending mutations targeting the same `(entity, entityId)` (`create + update -> create`, `create + delete -> cancel`, `update + update -> update`, `update + delete -> delete`, `delete + create -> update`)
 - **Exponential Backoff with Full Jitter**: Injectable `random` and `sleep` hooks for deterministic unit testing
 - **Deterministic Conflict Resolution**: Built-in `lastWriteWins`, `serverWins`, `clientWins`, and 2-way / 3-way `fieldLevelMerge` with structured `ConflictResolutionMetadata`
@@ -69,8 +71,48 @@ await queue.enqueue({
   payload: { title: 'Ship offline sync', completed: true },
 });
 
-await queue.flush();
+const result = await queue.flush();
+console.log(result.summary);
+// { flushed: 1, failed: 0, deadLettered: 0, conflictsResolved: 0, durationMs: 14 }
 ```
+
+## Dead-Letter Queue (DLQ) & `FlushSummary`
+
+Mutations that fail with `status: 'fatal'` or exhaust `backoff.maxAttempts` are automatically moved out of the pending outbox into the dead-letter store, emitting a `'dead-letter'` event and updating `deadLetterCount` on queue snapshots.
+
+```ts
+const unsubscribe = queue.onEvent((event) => {
+  if (event.type === 'dead-letter') {
+    console.warn('Moved to DLQ:', event.deadLetter.id, event.deadLetter.reason, event.deadLetter.lastError);
+  }
+  if (event.type === 'sync-completed') {
+    console.log('Flush summary:', event.summary);
+    // { flushed, failed, deadLettered, conflictsResolved, durationMs }
+  }
+});
+
+const flushResult = await queue.flush();
+console.log(flushResult.summary);
+console.log('Dead letters:', queue.getSnapshot().deadLetterCount);
+
+// Inspect dead-lettered mutations
+const deadLetters = await queue.getDeadLetters();
+for (const entry of deadLetters) {
+  if (entry.reason === 'max-attempts') {
+    // Re-queue for another sync pass (resets attempts to 0 and clears lastError)
+    await queue.retryDeadLetter(entry.id);
+  } else {
+    // Permanently drop unrecoverable mutations
+    await queue.discardDeadLetter(entry.id);
+  }
+}
+
+// Or clear the entire dead-letter queue
+await queue.clearDeadLetters();
+unsubscribe();
+```
+
+See [examples/outbox-and-dlq.ts](./examples/outbox-and-dlq.ts) for a complete runnable walkthrough.
 
 ## Framework Examples
 

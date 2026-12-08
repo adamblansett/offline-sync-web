@@ -233,4 +233,138 @@ describe('OutboxStorage implementations', () => {
     expect(await storage.count()).toBe(0);
     storage.close();
   });
+
+  it('supports dead-letter CRUD, retryDeadLetter, discardDeadLetter, and clearDeadLetters in MemoryOutboxStorage', async () => {
+    const storage = new MemoryOutboxStorage<{ title: string }>();
+    const m1 = createSampleMutation({
+      id: 'dlq-1',
+      attempts: 3,
+      lastError: 'HTTP 503',
+    });
+    const m2 = createSampleMutation({
+      id: 'dlq-2',
+      attempts: 1,
+      lastError: 'HTTP 422',
+    });
+
+    await storage.putDeadLetter({
+      id: m2.id,
+      mutation: m2,
+      failedAt: 2000,
+      attempts: 1,
+      lastError: 'HTTP 422',
+      reason: 'fatal',
+    });
+    await storage.putDeadLetter({
+      id: m1.id,
+      mutation: m1,
+      failedAt: 1000,
+      attempts: 3,
+      lastError: 'HTTP 503',
+      reason: 'max-attempts',
+    });
+
+    expect(await storage.countDeadLetters()).toBe(2);
+    const deadLetters = await storage.getDeadLetters();
+    expect(deadLetters.map((d) => d.id)).toEqual(['dlq-1', 'dlq-2']);
+    expect((await storage.getDeadLetter('dlq-1'))?.reason).toBe(
+      'max-attempts',
+    );
+
+    const restored = await storage.retryDeadLetter('dlq-1', 5000);
+    expect(restored).toBeDefined();
+    expect(restored?.attempts).toBe(0);
+    expect(restored?.nextRetryAt).toBeNull();
+    expect(restored?.lastError).toBeUndefined();
+    expect(restored?.updatedAt).toBe(5000);
+    expect(await storage.count()).toBe(1);
+    expect(await storage.countDeadLetters()).toBe(1);
+    expect(await storage.retryDeadLetter('missing')).toBeUndefined();
+
+    expect(await storage.discardDeadLetter('dlq-2')).toBe(true);
+    expect(await storage.discardDeadLetter('dlq-2')).toBe(false);
+    expect(await storage.countDeadLetters()).toBe(0);
+
+    await storage.putDeadLetter({
+      id: 'dlq-3',
+      mutation: createSampleMutation({ id: 'dlq-3' }),
+      failedAt: 3000,
+      attempts: 2,
+      lastError: 'Timeout',
+      reason: 'max-attempts',
+    });
+    await storage.clearDeadLetters();
+    expect(await storage.countDeadLetters()).toBe(0);
+  });
+
+  it('supports dead-letter persistence in IndexedDbOutboxStorage and SSR fallbacks', async () => {
+    const ssrStorage = new IndexedDbOutboxStorage<{ title: string }>();
+    await ssrStorage.putDeadLetter({
+      id: 'ssr-dlq-1',
+      mutation: createSampleMutation({ id: 'ssr-dlq-1', attempts: 2 }),
+      failedAt: 100,
+      attempts: 2,
+      lastError: 'Offline SSR failure',
+      reason: 'max-attempts',
+    });
+    expect(await ssrStorage.countDeadLetters()).toBe(1);
+    const ssrRestored = await ssrStorage.retryDeadLetter('ssr-dlq-1', 250);
+    expect(ssrRestored?.id).toBe('ssr-dlq-1');
+    expect(await ssrStorage.count()).toBe(1);
+    expect(await ssrStorage.countDeadLetters()).toBe(0);
+
+    const mockFactory = createMockIndexedDbFactory();
+    const idbStorage = new IndexedDbOutboxStorage<{ title: string }>({
+      dbName: 'test-dlq-db',
+      indexedDB: mockFactory,
+    });
+
+    await idbStorage.putDeadLetter({
+      id: 'idb-dlq-1',
+      mutation: createSampleMutation({ id: 'idb-dlq-1', attempts: 5 }),
+      failedAt: 1500,
+      attempts: 5,
+      lastError: 'HTTP 500',
+      reason: 'max-attempts',
+    });
+    await idbStorage.putDeadLetter({
+      id: 'idb-dlq-2',
+      mutation: createSampleMutation({ id: 'idb-dlq-2', attempts: 1 }),
+      failedAt: 1200,
+      attempts: 1,
+      lastError: 'HTTP 400',
+      reason: 'fatal',
+    });
+
+    expect(await idbStorage.countDeadLetters()).toBe(2);
+    expect((await idbStorage.getDeadLetters()).map((d) => d.id)).toEqual([
+      'idb-dlq-2',
+      'idb-dlq-1',
+    ]);
+    expect((await idbStorage.getDeadLetter('idb-dlq-1'))?.lastError).toBe(
+      'HTTP 500',
+    );
+
+    const retried = await idbStorage.retryDeadLetter('idb-dlq-1', 9000);
+    expect(retried?.attempts).toBe(0);
+    expect(retried?.updatedAt).toBe(9000);
+    expect(await idbStorage.count()).toBe(1);
+    expect(await idbStorage.countDeadLetters()).toBe(1);
+
+    expect(await idbStorage.discardDeadLetter('idb-dlq-2')).toBe(true);
+    expect(await idbStorage.discardDeadLetter('idb-dlq-2')).toBe(false);
+    expect(await idbStorage.countDeadLetters()).toBe(0);
+
+    await idbStorage.putDeadLetter({
+      id: 'idb-dlq-3',
+      mutation: createSampleMutation({ id: 'idb-dlq-3' }),
+      failedAt: 2000,
+      attempts: 1,
+      lastError: 'Fatal',
+      reason: 'fatal',
+    });
+    await idbStorage.clearDeadLetters();
+    expect(await idbStorage.countDeadLetters()).toBe(0);
+    idbStorage.close();
+  });
 });

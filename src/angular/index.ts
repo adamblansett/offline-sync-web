@@ -14,7 +14,7 @@ import type {
   QueueStateSnapshot,
   QueueStatus,
 } from '../core/queue.js';
-import type { OutboxMutation } from '../core/storage.js';
+import type { DeadLetterMutation, OutboxMutation } from '../core/storage.js';
 
 export const OFFLINE_SYNC_QUEUE = new InjectionToken<
   OfflineSyncQueue<unknown, unknown>
@@ -44,6 +44,7 @@ export interface SyncQueueSignals<TPayload = unknown, TData = unknown> {
   paused: Signal<boolean>;
   syncing: Signal<boolean>;
   pendingCount: Signal<number>;
+  deadLetterCount: Signal<number>;
   mutations: Signal<OutboxMutation<TPayload>[]>;
   lastSyncAt: Signal<number | null>;
   lastError: Signal<string | null>;
@@ -54,6 +55,10 @@ export interface SyncQueueSignals<TPayload = unknown, TData = unknown> {
     flush?: boolean;
   }) => Promise<FlushResult<TPayload, TData> | null>;
   setOnline: (online: boolean) => void;
+  getDeadLetters: () => Promise<DeadLetterMutation<TPayload>[]>;
+  retryDeadLetter: (id: string) => Promise<OutboxMutation<TPayload> | undefined>;
+  discardDeadLetter: (id: string) => Promise<boolean>;
+  clearDeadLetters: () => Promise<void>;
   clear: () => Promise<void>;
   destroy: () => void;
 }
@@ -79,6 +84,7 @@ export function createSyncQueueSignals<TPayload = unknown, TData = unknown>(
     paused: computed(() => state().paused),
     syncing: computed(() => state().syncing),
     pendingCount: computed(() => state().pendingCount),
+    deadLetterCount: computed(() => state().deadLetterCount),
     mutations: computed(() => state().mutations),
     lastSyncAt: computed(() => state().lastSyncAt),
     lastError: computed(() => state().lastError),
@@ -87,6 +93,10 @@ export function createSyncQueueSignals<TPayload = unknown, TData = unknown>(
     pause: () => queue.pause(),
     resume: (options) => queue.resume(options),
     setOnline: (online) => queue.setOnline(online),
+    getDeadLetters: () => queue.getDeadLetters(),
+    retryDeadLetter: (id) => queue.retryDeadLetter(id),
+    discardDeadLetter: (id) => queue.discardDeadLetter(id),
+    clearDeadLetters: () => queue.clearDeadLetters(),
     clear: () => queue.clear(),
     destroy: unsubscribe,
   };

@@ -13,7 +13,7 @@ import type {
   QueueStateSnapshot,
   QueueStatus,
 } from '../core/queue.js';
-import type { OutboxMutation } from '../core/storage.js';
+import type { DeadLetterMutation, OutboxMutation } from '../core/storage.js';
 
 const OfflineSyncContext = createContext<OfflineSyncQueue<
   unknown,
@@ -46,6 +46,7 @@ export interface UseSyncQueueResult<TPayload = unknown, TData = unknown> {
   paused: boolean;
   syncing: boolean;
   pendingCount: number;
+  deadLetterCount: number;
   mutations: OutboxMutation<TPayload>[];
   lastSyncAt: number | null;
   lastError: string | null;
@@ -56,6 +57,10 @@ export interface UseSyncQueueResult<TPayload = unknown, TData = unknown> {
     flush?: boolean;
   }) => Promise<FlushResult<TPayload, TData> | null>;
   setOnline: (online: boolean) => void;
+  getDeadLetters: () => Promise<DeadLetterMutation<TPayload>[]>;
+  retryDeadLetter: (id: string) => Promise<OutboxMutation<TPayload> | undefined>;
+  discardDeadLetter: (id: string) => Promise<boolean>;
+  clearDeadLetters: () => Promise<void>;
   clear: () => Promise<void>;
 }
 
@@ -96,6 +101,16 @@ export function useSyncQueue<TPayload = unknown, TData = unknown>(
     (online: boolean) => queue.setOnline(online),
     [queue],
   );
+  const getDeadLetters = useCallback(() => queue.getDeadLetters(), [queue]);
+  const retryDeadLetter = useCallback(
+    (id: string) => queue.retryDeadLetter(id),
+    [queue],
+  );
+  const discardDeadLetter = useCallback(
+    (id: string) => queue.discardDeadLetter(id),
+    [queue],
+  );
+  const clearDeadLetters = useCallback(() => queue.clearDeadLetters(), [queue]);
   const clear = useCallback(() => queue.clear(), [queue]);
 
   return {
@@ -106,6 +121,7 @@ export function useSyncQueue<TPayload = unknown, TData = unknown>(
     paused: state.paused,
     syncing: state.syncing,
     pendingCount: state.pendingCount,
+    deadLetterCount: state.deadLetterCount,
     mutations: state.mutations,
     lastSyncAt: state.lastSyncAt,
     lastError: state.lastError,
@@ -114,6 +130,10 @@ export function useSyncQueue<TPayload = unknown, TData = unknown>(
     pause,
     resume,
     setOnline,
+    getDeadLetters,
+    retryDeadLetter,
+    discardDeadLetter,
+    clearDeadLetters,
     clear,
   };
 }

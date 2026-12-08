@@ -16,7 +16,7 @@ import type {
   QueueStateSnapshot,
   QueueStatus,
 } from '../core/queue.js';
-import type { OutboxMutation } from '../core/storage.js';
+import type { DeadLetterMutation, OutboxMutation } from '../core/storage.js';
 
 export const OFFLINE_SYNC_KEY: InjectionKey<
   OfflineSyncQueue<unknown, unknown>
@@ -36,6 +36,7 @@ export interface UseVueSyncQueueResult<TPayload = unknown, TData = unknown> {
   paused: ComputedRef<boolean>;
   syncing: ComputedRef<boolean>;
   pendingCount: ComputedRef<number>;
+  deadLetterCount: ComputedRef<number>;
   mutations: ComputedRef<OutboxMutation<TPayload>[]>;
   lastSyncAt: ComputedRef<number | null>;
   lastError: ComputedRef<string | null>;
@@ -46,6 +47,10 @@ export interface UseVueSyncQueueResult<TPayload = unknown, TData = unknown> {
     flush?: boolean;
   }) => Promise<FlushResult<TPayload, TData> | null>;
   setOnline: (online: boolean) => void;
+  getDeadLetters: () => Promise<DeadLetterMutation<TPayload>[]>;
+  retryDeadLetter: (id: string) => Promise<OutboxMutation<TPayload> | undefined>;
+  discardDeadLetter: (id: string) => Promise<boolean>;
+  clearDeadLetters: () => Promise<void>;
   clear: () => Promise<void>;
   stop: () => void;
 }
@@ -79,6 +84,7 @@ export function useSyncQueue<TPayload = unknown, TData = unknown>(
     paused: computed(() => state.value.paused),
     syncing: computed(() => state.value.syncing),
     pendingCount: computed(() => state.value.pendingCount),
+    deadLetterCount: computed(() => state.value.deadLetterCount),
     mutations: computed(() => state.value.mutations),
     lastSyncAt: computed(() => state.value.lastSyncAt),
     lastError: computed(() => state.value.lastError),
@@ -87,6 +93,10 @@ export function useSyncQueue<TPayload = unknown, TData = unknown>(
     pause: () => queue.pause(),
     resume: (options) => queue.resume(options),
     setOnline: (online) => queue.setOnline(online),
+    getDeadLetters: () => queue.getDeadLetters(),
+    retryDeadLetter: (id) => queue.retryDeadLetter(id),
+    discardDeadLetter: (id) => queue.discardDeadLetter(id),
+    clearDeadLetters: () => queue.clearDeadLetters(),
     clear: () => queue.clear(),
     stop: unsubscribe,
   };
