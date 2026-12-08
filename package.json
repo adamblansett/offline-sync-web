@@ -1,0 +1,104 @@
+{
+  "name": "@adamblansett/offline-sync-web",
+  "version": "0.1.0",
+  "description": "Zero-dependency offline-first mutation outbox, coalescing, exponential backoff with full jitter, deterministic conflict resolution, and cross-tab lock coordination across Vanilla TS, React, Next.js, Vue 3, and Angular.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Adam Blansett",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adamblansett/offline-sync-web.git"
+  },
+  "homepage": "https://github.com/adamblansett/offline-sync-web#readme",
+  "bugs": {
+    "url": "https://github.com/adamblansett/offline-sync-web/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./next": {
+      "types": "./dist/next.d.ts",
+      "import": "./dist/next.js"
+    },
+    "./vue": {
+      "types": "./dist/vue.d.ts",
+      "import": "./dist/vue.js"
+    },
+    "./angular": {
+      "types": "./dist/angular.d.ts",
+      "import": "./dist/angular.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests",
+    "test": "vitest run",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm run build && npm test"
+  },
+  "keywords": [
+    "offline-first",
+    "sync",
+    "outbox",
+    "indexeddb",
+    "conflict-resolution",
+    "web-locks",
+    "react",
+    "nextjs",
+    "vue",
+    "angular",
+    "typescript"
+  ],
+  "dependencies": {},
+  "peerDependencies": {
+    "@angular/core": ">=17.0.0",
+    "next": ">=14.0.0",
+    "react": ">=18.0.0",
+    "vue": ">=3.3.0"
+  },
+  "peerDependenciesMeta": {
+    "@angular/core": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@angular/core": "^19.2.0",
+    "@eslint/js": "^9.24.0",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "eslint": "^9.24.0",
+    "jsdom": "^26.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.29.0",
+    "vitest": "^3.1.1",
+    "vue": "^3.5.13"
+  }
+}
