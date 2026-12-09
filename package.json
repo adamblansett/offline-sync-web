@@ -7,7 +7,7 @@
   "author": "Adam Blansett",
   "repository": {
     "type": "git",
-    "url": "https://github.com/adamblansett/offline-sync-web.git"
+    "url": "git+https://github.com/adamblansett/offline-sync-web.git"
   },
   "homepage": "https://github.com/adamblansett/offline-sync-web#readme",
   "bugs": {
