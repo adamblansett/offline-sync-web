@@ -1,6 +1,6 @@
 {
   "name": "@adamblansett/offline-sync-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency offline-first mutation outbox, coalescing, exponential backoff with full jitter, deterministic conflict resolution, and cross-tab lock coordination across Vanilla TS, React, Next.js, Vue 3, and Angular.",
   "type": "module",
   "license": "MIT",

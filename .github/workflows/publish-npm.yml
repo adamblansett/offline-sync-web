@@ -1,0 +1,51 @@
+name: Publish Package to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci || npm install
+      - name: Verify lint, typecheck, build, and tests
+        run: npm run lint && npm run typecheck && npm run build && npm test
+      - name: Ensure npm supports Trusted Publishing (>=11.5.1)
+        run: |
+          if ! node -e "const [maj,min,pat] = process.argv[1].split('.').map(Number); process.exit(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))) ? 0 : 1)" "$(npm --version)"; then
+            npm install -g npm@latest
+          fi
+      - name: Publish to npm (Trusted Publishing or NPM_TOKEN)
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          PKG_NAME=$(node -p "require('./package.json').name")
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          FOUND=$(npm view "${PKG_NAME}@${PKG_VERSION}" version --registry=https://registry.npmjs.org 2>/dev/null || true)
+          if [ "$FOUND" = "$PKG_VERSION" ]; then
+            echo "${PKG_NAME}@${PKG_VERSION} already published to npm."
+            exit 0
+          fi
+
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            TMP_NPMRC=$(mktemp)
+            chmod 600 "$TMP_NPMRC"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$TMP_NPMRC"
+            NPM_CONFIG_USERCONFIG="$TMP_NPMRC" npm publish --access public --provenance --registry=https://registry.npmjs.org
+            exit 0
+          fi
+
+          npm publish --access public --provenance --registry=https://registry.npmjs.org
