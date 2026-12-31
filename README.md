@@ -2,6 +2,9 @@
 
 Zero-dependency offline-first mutation outbox, coalescing, exponential backoff with full jitter, deterministic conflict resolution, and cross-tab lock coordination across **Vanilla TypeScript**, **React**, **Next.js**, **Vue 3**, and **Angular**.
 
+> **Important Offline Sync Disclaimer (Test Persistence & Conflicts Thoroughly):**
+> `offline-sync-web` is an open-source client outbox and conflict-resolution library provided **"as is"**, without warranty of any kind, under the MIT License. Test offline mutation persistence, cross-tab locking, retry backoff, and conflict resolution thoroughly in staging before production use.
+
 ## Features
 
 - **Zero runtime dependencies** (`dependencies: {}`, ESM + full `.d.ts` declarations, tree-shakeable `sideEffects: false`)
