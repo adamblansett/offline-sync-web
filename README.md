@@ -4,6 +4,8 @@ Zero-dependency offline-first mutation outbox, coalescing, exponential backoff w
 
 > **Important Offline Sync Disclaimer (Test Persistence & Conflicts Thoroughly):**
 > `offline-sync-web` is an open-source client outbox and conflict-resolution library provided **"as is"**, without warranty of any kind, under the MIT License. Test offline mutation persistence, cross-tab locking, retry backoff, and conflict resolution thoroughly in staging before production use.
+> **AI & Automated Output Notice:** AI models and automated tools can make mistakes—outputs may be inaccurate, incomplete, outdated, or hallucinated and do not constitute financial, investment, accounting, tax, legal, or other professional advice. Always verify results independently with a qualified professional before acting or relying on them.
+> **No Liability (Use at Your Own Risk):** Neither the author nor any contributors shall be held liable for any direct, indirect, incidental, consequential, financial, or other damages, losses, penalties, or decisions arising from the use of or reliance on this software or its outputs.
 
 ## Features
 
